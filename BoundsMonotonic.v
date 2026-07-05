@@ -230,7 +230,9 @@ Qed.
 
 (* Helper: once we know outBase_roundDown as unsigned equality,
    we can derive Zmod-level equality *)
-Lemma outBase_roundDown_eq : forall base length Halign,
+Lemma outBase_roundDown_eq : forall base length
+  (Halign : let ef := (evalLetExpr (Bounds (ty:=type) base length true))@%"E" in
+    ((Zmod.to_Z base) mod (2 ^ Zmod.to_Z ef) = 0)%Z),
   (evalLetExpr (Bounds (ty:=type) base length true))@%"base" = base.
 Proof.
   intros. apply Zmod.unsigned_inj. apply outBase_roundDown. exact Halign.
