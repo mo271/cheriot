@@ -248,6 +248,31 @@ Proof.
   [ symmetry; apply Z.mod_unique with (q := -1); lia | lia | lia ].
 Qed.
 
+
+Lemma not_bits23_val : forall (b: bits 23),
+  Zmod.unsigned (Zmod.not b) = 2^23 - 1 - Zmod.unsigned b.
+Proof.
+  intros b.
+  unfold Zmod.not.
+  rewrite Zmod.unsigned_of_Z.
+  generalize (Zmod.unsigned_range b).
+  unfold Z.lnot, Z.pred.
+  change (2^23) with 8388608 in *.
+  intros [[H1 H2] | [H1 | [H1 H2]]];
+  [ symmetry; apply Z.mod_unique with (q := -1); lia | lia | lia ].
+Qed.
+
+Lemma eval_sub_le_23 : forall (X Y : bits 23) (HX : 1 <= Zmod.unsigned X < 8388608) (HY : 0 <= Zmod.unsigned Y <= 1),
+  (((Zmod.unsigned X + (8388608 - 1 - Zmod.unsigned Y)) mod 8388608 + 1) mod 8388608 <= Zmod.unsigned X).
+Proof.
+  intros.
+  rewrite (Z.add_mod_idemp_l (Zmod.unsigned X + (8388608 - 1 - Zmod.unsigned Y)) 1 8388608) by lia.
+  assert (H_rem: (Zmod.unsigned X + (8388608 - 1 - Zmod.unsigned Y) + 1) mod 8388608 = Zmod.unsigned X - Zmod.unsigned Y).
+  { symmetry. apply (Z.mod_unique (Zmod.unsigned X + (8388608 - 1 - Zmod.unsigned Y) + 1) 8388608 1 (Zmod.unsigned X - Zmod.unsigned Y)); lia. }
+  rewrite H_rem.
+  lia.
+Qed.
+
 Ltac solve_lia :=
   intros;
   change Xlen with 32 in *;
@@ -272,7 +297,7 @@ Ltac solve_lia :=
 
 Lemma e_init_not_31 : forall ni (arr: @Expr type (Array ni Bool)),
   (ni <= 23)%nat ->
-  (0 + Zmod.of_Z 32 24 + Zmod.not (evalLetExpr (@countLeadingZerosLoop type ni 5 arr ni false Zmod.zero)))%Zmod <> Zmod.of_Z 32 (-1).
+  (Zmod.zero + Zmod.of_Z 32 24 + Zmod.not (evalLetExpr (@countLeadingZerosLoop type ni 5 arr ni false Zmod.zero)))%Zmod <> Zmod.of_Z 32 (-1).
 Proof.
   intros ni arr Hni H_eq.
   apply Nat2Z.inj_le in Hni.
@@ -288,7 +313,7 @@ Proof.
   rewrite !Zmod.unsigned_of_Z in H_eq.
   change (24 mod 32) with 24 in H_eq.
   change ((-1) mod 32) with 31 in H_eq.
-  change (Zmod.unsigned 0) with 0 in H_eq.
+  change (Zmod.unsigned Zmod.zero) with 0 in H_eq.
   change ((0 + 24) mod 32) with 24 in H_eq.
   set (z := Zmod.unsigned (evalLetExpr (countLeadingZerosLoop 5 arr ni false Zmod.zero))) in *.
   assert (Hz_range: 0 <= z <= 31) by (apply bits_ExpSz_range).
@@ -386,23 +411,115 @@ Proof.
   apply Z.pow_le_mono_r_iff in Hpow; try lia.
 Qed.
 
-Lemma bounds_E_le_ecap_ECorrected : forall cap addr base length isRoundDown ecap bounds,
-  ecap = evalLetExpr (DecodeCap cap addr) ->
-  bounds = evalLetExpr (Bounds base length isRoundDown) ->
-  Zmod.to_Z base >= Zmod.to_Z (ecap@%"base") /\ Zmod.to_Z base + Zmod.to_Z length <= Zmod.to_Z (ecap@%"top") ->
-  Zmod.to_Z (evalExpr (get_E_from_cE (bounds@%"cE"))) <= (Zmod.to_Z (evalExpr (get_ECorrected_from_E (evalExpr (get_E_from_cE (cap@%"cE")))))).
+
+Lemma Zmod_lastn_1_10_0 : forall (A : bits 10), 
+  Zmod.unsigned A <= 511 -> Zmod.eqb (Zmod_lastn 1 A) Zmod.one = false.
 Proof.
-  intros cap addr base length isRoundDown ecap bounds H_ecap H_bounds [H_base_ge H_top_le].
-  pose proof (bounds_E_bound bounds) as [Hb_min Hb_max].
-  pose proof (ecap_E_bound cap) as [He_min He_max].
-  unfold Zmod.to_Z in *.
-  change (Zmod.Private_to_Z ?x) with (Zmod.unsigned x) in *.
-  generalize (bits_ExpSz_range (evalExpr (get_ECorrected_from_E (evalExpr (get_E_from_cE (cap@%"cE")))))).
-  intros [H_e1 H_e2].
-  destruct (Z_le_gt_dec (Zmod.unsigned (evalExpr (get_E_from_cE (bounds@%"cE")))) (Zmod.unsigned (evalExpr (get_ECorrected_from_E (evalExpr (get_E_from_cE (cap@%"cE"))))))).
-  - exact l.
-  - admit.
-Admitted.
+  intros A H.
+  unfold Zmod_lastn, Zmod.eqb.
+  apply Z.eqb_neq.
+  intro Hcontra.
+  rewrite Zmod.unsigned_of_Z in Hcontra.
+  rewrite Z.shiftr_div_pow2 in Hcontra by lia.
+  change (10 - 1) with 9 in Hcontra.
+  assert (H0: Zmod.unsigned A / 2^9 = 0).
+  { apply Z.div_small. split; [ | change (2^9) with 512; lia].
+    pose proof (Zmod.unsigned_range A). lia. }
+  rewrite H0 in Hcontra.
+  change (0 mod 2^1) with 0 in Hcontra.
+  change (Zmod.unsigned Zmod.one) with 1 in Hcontra.
+  lia.
+Qed.
+
+Lemma carry_impossible2 : forall (length_val base_val e_init : Z),
+  0 <= e_init ->
+  0 <= length_val ->
+  base_val mod 2^e_init + length_val <= 511 * 2^e_init ->
+  (length_val / 2^e_init) mod 1024 + 
+  ((base_val mod 2^e_init + length_val mod 2^e_init) / 2^e_init + 
+   (if ((base_val mod 2^e_init + length_val mod 2^e_init) mod 2^e_init =? 0) then 0 else 1)) < 512.
+Proof.
+  intros L B E HE HL_nn Hbound.
+  assert (Hpos: 0 < 2^E) by (apply Z.pow_pos_nonneg; lia).
+  assert (HLmod: (L / 2^E) mod 1024 = L / 2^E).
+  { apply Z.mod_small. split.
+    - apply Z.div_pos; [lia|lia].
+    - assert (0 <= B mod 2^E) by (apply Z.mod_pos_bound; lia).
+      assert (Hle1: L <= 2^E * 511) by lia.
+      assert (L / 2^E <= 511). { apply Z.div_le_upper_bound; [exact Hpos | exact Hle1]. }
+      lia. }
+  rewrite HLmod.
+  
+  assert (Hsum_div: L / 2^E + (B mod 2^E + L mod 2^E) / 2^E = (B mod 2^E + L) / 2^E).
+  { assert (Hrewrite: B mod 2^E + L = (L / 2^E) * 2^E + (B mod 2^E + L mod 2^E)).
+    { assert (Hnz: 2^E <> 0) by lia.
+      pose proof (Z.div_mod L (2^E) Hnz). lia. }
+    rewrite Hrewrite.
+    rewrite Z.div_add_l by lia.
+    lia. }
+  
+  rewrite Z.add_assoc.
+  destruct ((B mod 2^E + L mod 2^E) mod 2^E =? 0) eqn:Hmod_eq.
+  - rewrite Z.add_0_r. rewrite Hsum_div.
+    assert (Hle2: B mod 2^E + L <= 2^E * 511) by lia.
+    assert ((B mod 2^E + L) / 2^E <= 511).
+    { apply Z.div_le_upper_bound; [exact Hpos | exact Hle2]. }
+    lia.
+  - rewrite Hsum_div.
+    apply Z.eqb_neq in Hmod_eq.
+    assert (Hneq: (B mod 2^E + L) mod 2^E <> 0).
+    { assert (Hrewrite: B mod 2^E + L = (L / 2^E) * 2^E + (B mod 2^E + L mod 2^E)).
+      { assert (Hnz: 2^E <> 0) by lia.
+        pose proof (Z.div_mod L (2^E) Hnz). lia. }
+      rewrite Hrewrite.
+      rewrite Z.add_mod by lia.
+      rewrite Z_mod_mult.
+      rewrite Z.add_0_l.
+      rewrite Z.mod_mod by lia.
+      exact Hmod_eq. }
+    assert (Hlt: B mod 2^E + L < 2^E * 511).
+    { assert (Hbound2: B mod 2^E + L <= 511 * 2^E) by lia.
+      destruct (Z.eq_dec (B mod 2^E + L) (511 * 2^E)).
+      - exfalso. apply Hneq. rewrite e. apply Z_mod_mult.
+      - lia. }
+    assert ((B mod 2^E + L) / 2^E < 511).
+    { apply Z.div_lt_upper_bound; [exact Hpos | exact Hlt]. }
+    lia.
+Qed.
+
+Lemma decode_cap_base_aligned : forall cap addr ecap,
+  ecap = evalLetExpr (DecodeCap cap addr) ->
+  let E := Zmod.unsigned (evalExpr (get_ECorrected_from_E (evalExpr (get_E_from_cE (cap@%"cE"))))) in
+  Zmod.unsigned (ecap@%"base") mod 2^E = 0.
+Proof.
+  intros cap addr ecap H_ecap E.
+  subst E. subst ecap.
+  unfold DecodeCap, get_base_top_from_ECorrected_T_B, evalLetExpr, get_ECorrected_from_E, get_E_from_cE.
+  cbn -[Zmod.to_Z Zmod.unsigned Zmod.add Zmod.mul Zmod.sub Zmod.sru Zmod.slu Z.pow Z.add Z.mul Z.sub Z.div Z.rem Z.modulo Zmod.slice Zmod.firstn Zmod_lastn Z.shiftr Z.shiftl Zmod.and Zmod.or Zmod.xor Z.lor Z.land].
+  change Zmod.Private_to_Z with Zmod.unsigned.
+  match goal with
+  | |- Zmod.unsigned (Zmod.slu ?X (Zmod.unsigned ?Y)) mod 2^(Zmod.unsigned ?Y) = 0 =>
+      rewrite Zmod.unsigned_slu;
+      generalize (Zmod.unsigned_range Y)
+  end.
+  intros HH. unfold ExpSz in *. change (Z.pow_pos 2 5) with 32 in *.
+  match goal with
+  | |- context [ Z.shiftl _ ?e ] =>
+      remember e as eCorr in *; clear HeqeCorr
+  end.
+  assert (0 <= eCorr <= 31) as Hbounds.
+  {
+    destruct HH as [H1 | [H2 | H3]].
+    - clear -H1; lia.
+    - cbv in H2; discriminate.
+    - clear -H3; lia.
+  }
+  rewrite Z.shiftl_mul_pow2; [| clear -Hbounds; destruct Hbounds; lia].
+  unfold AddrSz, Xlen, LgXlen, CapBSz, LgAddrSz.
+  change (0 + 14 + (32 - 14) + (32 + 1 - (0 + 14 + (32 - 14)))) with 33.
+  apply multiple.
+  clear -Hbounds; destruct Hbounds; lia.
+Qed.
 
 Lemma and_slu_mask_raw : forall b e,
   0 <= e ->
@@ -526,18 +643,18 @@ Qed.
 
 Lemma cE_decode_id : forall (ef : bits 5) (cond : bool),
   ef <> Zmod.of_Z 32 (-1) ->
-  (if Zmod.eqb (if (Zmod.eqb ef 0 && cond)%bool then Zmod.of_Z 32 (-1) else ef) (Zmod.of_Z 32 (-1))
+  (if Zmod.eqb (if (Zmod.eqb ef Zmod.zero && cond)%bool then Zmod.of_Z 32 (-1) else ef) (Zmod.of_Z 32 (-1))
    then (Zmod.zero : bits 5)
-   else (if (Zmod.eqb ef 0 && cond)%bool then Zmod.of_Z 32 (-1) else ef)) = ef.
+   else (if (Zmod.eqb ef Zmod.zero && cond)%bool then Zmod.of_Z 32 (-1) else ef)) = ef.
 Proof.
   intros ef cond H31.
-  destruct (Zmod.eqb_spec (if (Zmod.eqb ef 0 && cond)%bool then Zmod.of_Z 32 (-1) else ef) (Zmod.of_Z 32 (-1))) as [H_eq | H_neq].
-  - destruct (Zmod.eqb ef 0 && cond)%bool eqn:H_and.
+  destruct (Zmod.eqb_spec (if (Zmod.eqb ef Zmod.zero && cond)%bool then Zmod.of_Z 32 (-1) else ef) (Zmod.of_Z 32 (-1))) as [H_eq | H_neq].
+  - destruct (Zmod.eqb ef Zmod.zero && cond)%bool eqn:H_and.
     + apply andb_true_iff in H_and as [H_ef0 H_cond].
       apply Zmod.eqb_eq in H_ef0. subst ef.
       reflexivity.
     + congruence.
-  - destruct (Zmod.eqb ef 0 && cond)%bool eqn:H_and.
+  - destruct (Zmod.eqb ef Zmod.zero && cond)%bool eqn:H_and.
     + congruence.
     + reflexivity.
 Qed.
@@ -1125,8 +1242,173 @@ Qed.
 Lemma lt_23_le_22 : forall (x y : Z), x < 23 - y -> x <= 22 - y.
 Proof. intros; lia. Qed.
 
-Lemma lt_23_bound : forall (x y : Z), 0 <= x -> x < 23 - y -> y <= 22.
-Proof. intros; lia. Qed.
+Lemma unsigned_range_nonneg : forall (n : Z) (a : bits n),
+  (0 <= n)%Z ->
+  (0 <= Zmod.unsigned a < 2^n)%Z.
+Proof.
+  intros n a Hn.
+  destruct (Zmod.unsigned_range a) as [[H1 H2] | [H1 | [H1 H2]]].
+  - split; lia.
+  - assert (H_two: (0 < 2)%Z) by (apply Z.lt_0_2).
+    pose proof (Z.pow_pos_nonneg 2 n H_two Hn). lia.
+  - lia.
+Qed.
+
+Lemma unsigned_add_bound : forall (n : Z) (a b : bits n),
+  (0 <= n)%Z ->
+  (Zmod.unsigned (a + b)%Zmod <= Zmod.unsigned a + Zmod.unsigned b)%Z.
+Proof.
+  intros n a b Hn.
+  rewrite Zmod.unsigned_add.
+  apply Z.mod_le; [ | apply Z.pow_pos_nonneg; [ apply Z.lt_0_2 | exact Hn ] ].
+  pose proof (@unsigned_range_nonneg n a Hn).
+  pose proof (@unsigned_range_nonneg n b Hn).
+  lia.
+Qed.
+
+Lemma bounds_Eb_le_24_sub_clz : forall base length isRoundDown bounds clz,
+  bounds = evalLetExpr (Bounds base length isRoundDown) ->
+  clz = evalLetExpr (countLeadingZerosLoop ExpSz (mkBoolArray 23 (Var type (Bit 23) (Zmod_lastn 23 length))) (PosDef.Pos.to_nat 23) false Zmod.zero) ->
+  Zmod.unsigned clz <= 22 ->
+  Zmod.to_Z (evalExpr (get_E_from_cE (bounds@%"cE"))) <= 24 - Zmod.unsigned clz.
+Proof.
+  intros base length isRoundDown bounds clz HB HClz Hle.
+  destruct isRoundDown.
+  - subst bounds clz.
+    unfold Bounds, evalLetExpr.
+    cbn -[Zmod.to_Z Zmod.unsigned Zmod.add Zmod.mul Zmod.sub Zmod.sru Zmod.slu Z.pow Z.add Z.mul Z.sub Z.div Z.rem Z.modulo Zmod.slice Zmod.firstn Zmod_lastn Z.shiftr Z.shiftl Zmod.and Zmod.or Zmod.xor Z.lor Z.land].
+    unfold ExpSz, AddrSz, CapBSz, Xlen in *.
+    change (32 - 9) with 23 in *.
+    change (32 + 1 - 9) with 24 in *.
+    change (32 + 2 - 9) with 25 in *.
+    change (PosDef.Pos.to_nat 23) with 23%nat in *.
+    change (PosDef.Pos.to_nat 32) with 32%nat in *.
+    change (Z.to_nat 23) with 23%nat in *.
+    unfold Zmod.to_Z.
+    change (@Zmod.Private_to_Z ?m) with (@Zmod.unsigned m).
+    set (clzV := evalLetExpr (countLeadingZerosLoop 5 (mkBoolArray 23 (Var type (Bit 23) (Zmod_lastn 23 length))) 23%nat false Zmod.zero)) in *.
+    assert (Hclz: Zmod.unsigned clzV <= 23).
+    { unfold clzV. apply (countLeadingZerosArray_bound_5 (ni:=23%nat)); lia. }
+    destruct (_ <? _) eqn:H_slt.
+    + rewrite cE_decode_id; [ |
+        intros H_eq;
+        apply (f_equal (@Zmod.unsigned 32)) in H_eq;
+        rewrite Zmod.unsigned_of_Z in H_eq;
+        change ((-1) mod 32) with 31 in H_eq;
+        apply Z.ltb_lt in H_slt;
+        assert (Hcontra : 31 < Zmod.unsigned (Zmod.zero + bits.of_Z 5 24 + Zmod.not (evalLetExpr (countLeadingZerosLoop 5 (mkBoolArray 23 (Var type (Bit 23) (Zmod_lastn 23 length))) 23 false Zmod.zero))));
+        [ rewrite <- H_eq; exact H_slt | ];
+        rewrite Zmod.add_0_l in Hcontra;
+        change (bits.of_Z 5 24) with (bits.of_Z ExpSz (32 + 1 - 9)) in Hcontra;
+        rewrite e_init_24_val in Hcontra by exact Hclz;
+        unfold ExpSz in *;
+        generalize (bits_ExpSz_range (evalLetExpr (countLeadingZerosLoop 5 (mkBoolArray 23 (Var type (Bit 23) (Zmod_lastn 23 length))) 23 false Zmod.zero))); intros [Hrange _];
+        match type of Hrange with 0 <= ?U => set (u := U) in * end;
+        match type of Hcontra with 31 < 23 - ?U => change U with u in Hcontra end;
+        clearbody u;
+        assert (Hle23 : 23 - u <= 23) by lia;
+        assert (Hfalse : 31 < 23) by (apply Z.lt_le_trans with (m := 23 - u); [ exact Hcontra | exact Hle23 ]);
+        lia ].
+      rewrite Zmod.add_0_l in H_slt.
+      change (bits.of_Z 5 24) with (bits.of_Z ExpSz (32 + 1 - 9)) in H_slt.
+      rewrite e_init_24_val in H_slt by exact Hclz.
+      apply Z.ltb_lt in H_slt.
+      match goal with |- ?A <= 24 - ?B => match type of H_slt with ?A' < 23 - ?B' => change A' with A; set (a := A) in *; set (b := B) in *; change B' with b in H_slt end end.
+      clearbody a b.
+      lia.
+    + rewrite cE_decode_id; [ | change (bits.of_Z 5 24) with (bits.of_Z ExpSz (32 + 1 - 9)); apply e_init_not_31; lia ].
+      rewrite Zmod.add_0_l.
+      change (bits.of_Z 5 24) with (bits.of_Z ExpSz (32 + 1 - 9)).
+      rewrite e_init_24_val by exact Hclz.
+      destruct (Zmod.unsigned (evalLetExpr (countLeadingZerosLoop 5 (mkBoolArray 23 (Var type (Bit 23) (Zmod_lastn 23 length))) 23 false Zmod.zero)) =? 0) eqn:H0;
+      match goal with |- _ - ?X <= _ - ?X' => change X' with X end; lia.
+  - subst bounds clz.
+    unfold Bounds, evalLetExpr.
+    cbn -[Zmod.to_Z Zmod.unsigned Zmod.add Zmod.mul Zmod.sub Zmod.sru Zmod.slu Z.pow Z.add Z.mul Z.sub Z.div Z.rem Z.modulo Zmod.slice Zmod.firstn Zmod_lastn Z.shiftr Z.shiftl Zmod.and Zmod.or Zmod.xor Z.lor Z.land].
+    unfold ExpSz, AddrSz, CapBSz, Xlen in *.
+    change (32 - 9) with 23 in *.
+    change (32 + 1 - 9) with 24 in *.
+    change (32 + 2 - 9) with 25 in *.
+    change (PosDef.Pos.to_nat 23) with 23%nat in *.
+    change (PosDef.Pos.to_nat 32) with 32%nat in *.
+    change (Z.to_nat 23) with 23%nat in *.
+    unfold Zmod.to_Z.
+    change (@Zmod.Private_to_Z ?m) with (@Zmod.unsigned m).
+    change (if negb (Z.sgn (23 mod 32) =? -1) && (Z.abs (23 mod 32) <? 32) then 23 mod 32 else 0) with 23 in *.
+    change ((fix evalLetExpr (k : Kind) (le : LetExpr type k) {struct le} : type k := match le with | RetE e => evalExpr e | (SysE _; cont)%guru => evalLetExpr k cont | @LetEx _ _ _ k' le0 cont => evalLetExpr k (cont (evalLetExpr k' le0)) | @IfElseE _ _ _ p k' t f cont => evalLetExpr k (cont (if evalExpr p then evalLetExpr k' t else evalLetExpr k' f)) end) (Bit 5) (countLeadingZerosLoop 5 (mkBoolArray 23 (Var type (Bit 23) (Zmod_lastn 23 length))) 23 false Zmod.zero))
+      with (evalLetExpr (countLeadingZerosLoop 5 (mkBoolArray 23 (Var type (Bit 23) (Zmod_lastn 23 length))) 23%nat false Zmod.zero)) in *.
+    set (clzV := evalLetExpr (countLeadingZerosLoop 5 (mkBoolArray 23 (Var type (Bit 23) (Zmod_lastn 23 length))) 23%nat false Zmod.zero)) in *.
+    assert (Hclz: Zmod.unsigned clzV <= 23).
+    { unfold clzV. apply (countLeadingZerosArray_bound_5 (ni:=23%nat)); lia. }
+    pose proof (@unsigned_range_nonneg 5 clzV ltac:(lia)) as [Hclz_ge0 _].
+    match goal with
+    | |- context [ if ?C then bits.of_Z 5 24 else ?eu ] =>
+        set (e_unsat := eu) in *
+    end.
+    assert (H_eu_le : Zmod.unsigned e_unsat <= 24 - Zmod.unsigned clzV).
+    {
+      unfold e_unsat.
+      rewrite !Zmod.add_0_l.
+      match goal with
+      | |- context [ if ?C then bits.of_Z 5 1 else bits.of_Z 5 0 ] =>
+          destruct C
+      end;
+      (match goal with
+       | |- Zmod.unsigned (?A + ?B)%Zmod <= _ =>
+           pose proof (@unsigned_add_bound 5 A B ltac:(lia)) as H_add
+       end;
+       change (bits.of_Z 5 24) with (Zmod.of_Z 32 24) in *;
+       rewrite e_init_24_val in H_add by exact Hclz;
+       try (change (bits.of_Z 5 1) with (Zmod.of_Z 32 1) in *);
+       try (change (bits.of_Z 5 0) with (Zmod.of_Z 32 0) in *);
+       rewrite Zmod.unsigned_of_Z in H_add;
+       change (1 mod 32) with 1 in H_add;
+       change (0 mod 32) with 0 in H_add;
+       change ((fix evalLetExpr (k : Kind) (le : LetExpr type k) {struct le} : type k := match le with | RetE e => evalExpr e | (SysE _; cont)%guru => evalLetExpr k cont | @LetEx _ _ _ k' le0 cont => evalLetExpr k (cont (evalLetExpr k' le0)) | @IfElseE _ _ _ p k' t f cont => evalLetExpr k (cont (if evalExpr p then evalLetExpr k' t else evalLetExpr k' f)) end) (Bit 5) (countLeadingZerosLoop 5 (mkBoolArray 23 (Var type (Bit 23) (Zmod_lastn 23 length))) 23 false Zmod.zero)) with clzV in *;
+       etransitivity; [ exact H_add | lia ]).
+    }
+    rewrite cE_decode_id.
+    2: {
+      intro H_eq.
+      apply (f_equal (@Zmod.unsigned 32)) in H_eq.
+      match type of H_eq with
+      | Zmod.unsigned (if ?C then _ else _) = _ =>
+          destruct C eqn:Hsat
+      end.
+      - change (bits.of_Z 5 24) with (Zmod.of_Z 32 24) in H_eq.
+        rewrite !Zmod.unsigned_of_Z in H_eq.
+        change (24 mod 32) with 24 in H_eq.
+        change (-1 mod 32) with 31 in H_eq.
+        discriminate H_eq.
+      - rewrite Zmod.unsigned_of_Z in H_eq.
+        change (-1 mod 32) with 31 in H_eq.
+        set (u := Zmod.unsigned e_unsat) in *.
+        set (v := Zmod.unsigned clzV) in *.
+        change (Zmod.unsigned e_unsat) with u in H_eq.
+        clearbody u v.
+        lia.
+    }
+    match goal with
+    | |- context [ if ?C then ?E else e_unsat ] =>
+        destruct C eqn:Hsat
+    end.
+    + change (bits.of_Z 5 24) with (Zmod.of_Z 32 24).
+      rewrite Zmod.unsigned_of_Z.
+      change (24 mod 32) with 24.
+      apply Z.ltb_lt in Hsat.
+      change (bits.of_Z 5 23) with (Zmod.of_Z 32 23) in Hsat.
+      rewrite Zmod.unsigned_of_Z in Hsat.
+      change (23 mod 32) with 23 in Hsat.
+      set (u := Zmod.unsigned e_unsat) in *.
+      set (v := Zmod.unsigned clzV) in *.
+      change (Zmod.unsigned e_unsat) with u in Hsat.
+      clearbody u v.
+      lia.
+    + set (u := Zmod.unsigned e_unsat) in *.
+      set (v := Zmod.unsigned clzV) in *.
+      clearbody u v.
+      lia.
+Qed.
 
 Lemma bounds_length_roundDown_le : forall base length bounds,
   bounds = evalLetExpr (Bounds base length true) ->
@@ -1186,14 +1468,21 @@ Proof.
       | H: context [Zmod.not (evalLetExpr ?clz_expr)] |- _ =>
           set (clz_bits := evalLetExpr clz_expr) in *
       end;
+      rewrite Zmod.add_0_l in Hpick_b;
+      change (bits.of_Z 5 24) with (bits.of_Z ExpSz (32 + 1 - 9)) in Hpick_b;
       rewrite e_init_24_val in Hpick_b by (unfold clz_bits; apply (countLeadingZerosArray_bound_5 (ni:=23%nat)); lia);
+      apply Z.ltb_lt in Hpick_b;
+      assert (Hclz_22: Zmod.unsigned clz_bits <= 22) by
+        (destruct (Zmod.unsigned clz_bits =? 0) eqn:H0; [ apply Z.eqb_eq in H0; lia | apply Z.eqb_neq in H0; lia ]);
       assert (Hclz_range: 0 <= Zmod.unsigned clz_bits <= 23) by
-        (split; [ generalize (Zmod.unsigned_range clz_bits); solve_lia | unfold clz_bits; apply (countLeadingZerosArray_bound_5 (ni:=23%nat)); lia ]);
-      assert (Hlen_pow: 2 ^ (31 - Zmod.unsigned clz_bits) <= Zmod.unsigned length)
-        by (apply length_ge_pow2_clz; [ reflexivity | apply (@lt_23_bound (Zmod.unsigned eb_bits) (Zmod.unsigned clz_bits)); [ lia | exact Hpick_b ] ]);
+        (split; [ generalize (Zmod.unsigned_range clz_bits); solve_lia | lia ]);
+      assert (Heb_le: Zmod.unsigned eb_bits <= 22 - Zmod.unsigned clz_bits) by
+        (destruct (Zmod.unsigned clz_bits =? 0) eqn:H0; [ apply Z.eqb_eq in H0; lia | apply Z.eqb_neq in H0; lia ]);
+      assert (Hlen_pow: 2 ^ (31 - Zmod.unsigned clz_bits) <= Zmod.unsigned length) by
+        (apply (length_ge_pow2_clz (length:=length) (clz:=clz_bits)); [ reflexivity | exact Hclz_22 ]);
       clearbody clz_bits;
       apply (@pow2_ef_le_length_clz (Zmod.unsigned length) (Zmod.unsigned eb_bits) (Zmod.unsigned clz_bits));
-        [ lia | lia | apply lt_23_le_22; exact Hpick_b | exact Hlen_pow ]
+        [ exact Heb_min | exact Hclz_range | exact Heb_le | exact Hlen_pow ]
     ].
   - (* pick_b = false: mf = (length >> e_init) mod 512 *)
     rewrite cE_decode_id; [ | apply e_init_not_31; lia ].
@@ -2359,6 +2648,644 @@ Proof.
   - lia.
 Qed.
 
+Lemma ef_le_ECorrected_arith_23 : forall (clz ef e_init ECorrected : Z),
+  0 <= clz <= 23 ->
+  e_init = 23 - clz ->
+  ef <= e_init ->
+  clz >= 23 - ECorrected ->
+  0 <= ECorrected ->
+  ef <= ECorrected.
+Proof.
+  intros.
+  lia.
+Qed.
+
+Lemma land_shiftl_low : forall (a b n : Z),
+  0 <= n ->
+  0 <= a < 2^n ->
+  0 <= b ->
+  Z.land a (Z.shiftl b n) = 0.
+Proof.
+  intros a b n Hn Ha Hb.
+  apply Z.bits_inj'.
+  intros k Hk.
+  rewrite Z.land_spec.
+  rewrite Z.testbit_0_l.
+  destruct (Z.lt_ge_cases k n).
+  - rewrite (Z.shiftl_spec_low b n k) by lia.
+    apply Bool.andb_false_r.
+  - destruct (Z.testbit a k) eqn:Hbit; [|reflexivity].
+    pose proof (@testbit_true_ge_pow2 a k (proj1 Ha) Hk Hbit).
+    assert (2^n <= 2^k) by (apply Z.pow_le_mono_r; lia).
+    lia.
+Qed.
+Arguments land_shiftl_low : clear implicits.
+
+Lemma unsigned_app_val : forall (n m : Z) (a : bits n) (b : bits m),
+  0 <= n -> 0 <= m ->
+  Zmod.unsigned (Zmod.app a b) = Zmod.unsigned a + Zmod.unsigned b * 2^n.
+Proof.
+  intros n m a b Hn Hm.
+  unfold Zmod.app.
+  rewrite Zmod.unsigned_of_Z.
+  pose proof (@unsigned_range_nonneg n a Hn) as [Ha1 Ha2].
+  pose proof (@unsigned_range_nonneg m b Hm) as [Hb1 Hb2].
+  assert (Hland: Z.land (Zmod.unsigned a) (Z.shiftl (Zmod.unsigned b) n) = 0).
+  { apply land_shiftl_low; auto. }
+  pose proof (Z.add_lor_land (Zmod.unsigned a) (Z.shiftl (Zmod.unsigned b) n)) as Hadd.
+  rewrite Hland in Hadd.
+  rewrite Z.add_0_r in Hadd.
+  rewrite Hadd.
+  rewrite Z.shiftl_mul_pow2 by lia.
+  assert (H2pos: 2 > 0) by lia.
+  assert (Hpow_n: 0 < 2^n) by (apply Z.pow_pos_nonneg; lia).
+  rewrite Z.mod_small; [reflexivity|].
+  split.
+  - apply Z.add_nonneg_nonneg; [lia|].
+    apply Z.mul_nonneg_nonneg; lia.
+  - rewrite Z.pow_add_r by lia.
+    assert (Zmod.unsigned a + Zmod.unsigned b * 2^n < 2^n + Zmod.unsigned b * 2^n) by lia.
+    assert (2^n + Zmod.unsigned b * 2^n = (1 + Zmod.unsigned b) * 2^n) by lia.
+    rewrite H0 in H.
+    assert ((1 + Zmod.unsigned b) * 2^n <= 2^m * 2^n).
+    { apply Z.mul_le_mono_nonneg_r; lia. }
+    lia.
+Qed.
+Arguments unsigned_app_val : clear implicits.
+
+Lemma zmod_le_self : forall a b,
+  0 <= a -> 0 < b ->
+  a mod b <= a.
+Proof.
+  intros a b Ha Hb.
+  rewrite (Z.div_mod a b) at 2 by lia.
+  assert (0 <= a / b) by (apply Z.div_pos; lia).
+  assert (0 <= (a / b) * b) by (apply Z.mul_nonneg_nonneg; lia).
+  lia.
+Qed.
+Arguments zmod_le_self : clear implicits.
+
+Lemma pow2_monotone_lt : forall a b : Z,
+  0 <= a ->
+  0 <= b ->
+  2^a < 2^b ->
+  a < b.
+Proof.
+  intros a b Ha Hb Hlt.
+  destruct (Z.lt_ge_cases a b); [assumption|].
+  assert (2^b <= 2^a) by (apply Z.pow_le_mono_r; lia).
+  lia.
+Qed.
+Arguments pow2_monotone_lt : clear implicits.
+
+Lemma clz_le_22_imp_E_le : forall (clz ECorrected L : Z),
+  0 <= clz <= 22 ->
+  0 <= ECorrected <= 31 ->
+  2^(31 - clz) <= L ->
+  L <= 511 * 2^ECorrected ->
+  23 - clz <= ECorrected.
+Proof.
+  intros clz ECorr L Hclz HECorr Hlen_ge HL_le.
+  assert (Hpow: 2^(31 - clz) <= 511 * 2^ECorr) by (eapply Z.le_trans; [exact Hlen_ge | exact HL_le]).
+  assert (H511: 511 * 2^ECorr < 2^(ECorr + 9)).
+  { rewrite Z.pow_add_r by lia. change (2^9) with 512.
+    assert (Hpos: 0 < 2^ECorr) by (apply Z.pow_pos_nonneg; lia). lia. }
+  assert (31 - clz < ECorr + 9).
+  { apply pow2_monotone_lt with (a:=31 - clz) (b:=ECorr + 9); [lia | lia | lia]. }
+  lia.
+Qed.
+Arguments clz_le_22_imp_E_le : clear implicits.
+
+Lemma ecap_top_minus_base_le : forall (cap : type Cap) (addr : type Addr) (ecap : type ECap)
+  (H_ecap: ecap = evalLetExpr (DecodeCap cap addr)),
+  Zmod.to_Z (ecap@%"top") - Zmod.to_Z (ecap@%"base") <= 511 * 2^(Zmod.to_Z (ecap@%"cE")).
+Proof.
+  intros cap addr ecap H_ecap.
+  pose proof (bounds_E_nonneg_internal cap addr ecap H_ecap) as H_E_nonneg.
+  unfold Zmod.to_Z.
+  change (Zmod.Private_to_Z (ecap@%"cE")) with (Zmod.unsigned (ecap@%"cE")) in *.
+  set (ECorrected := Zmod.unsigned (ecap@%"cE")).
+  subst ECorrected ecap.
+  unfold DecodeCap, get_base_top_from_ECorrected_T_B, evalLetExpr, get_ECorrected_from_E, get_E_from_cE.
+  cbn -[Zmod.to_Z Zmod.unsigned Zmod.add Zmod.mul Zmod.sub Zmod.sru Zmod.slu Z.pow Z.add Z.mul Z.sub Z.div Z.rem Z.modulo Zmod.slice Zmod.firstn Zmod_lastn Z.shiftr Z.shiftl Zmod.and Zmod.or Zmod.xor Z.lor Z.land].
+  change Zmod.Private_to_Z with Zmod.unsigned.
+  rewrite !Zmod.unsigned_slu.
+  generalize (Zmod.unsigned_range (if negb (Zmod.unsigned (if Zmod.eqb (Fst (Snd (Snd (Snd cap)))) (bits.of_Z 5 (-1)) then bits.of_Z 5 0 else Fst (Snd (Snd (Snd cap)))) <? Zmod.unsigned (bits.of_Z 5 Emax)) then bits.of_Z 5 Emax else if Zmod.eqb (Fst (Snd (Snd (Snd cap)))) (bits.of_Z 5 (-1)) then bits.of_Z 5 0 else Fst (Snd (Snd (Snd cap))))).
+  intros HH. unfold ExpSz in *. change (Z.pow_pos 2 5) with 32 in *.
+  match goal with
+  | |- context [ Z.shiftl _ ?e ] =>
+      remember e as eCorr in *; clear HeqeCorr
+  end.
+  assert (0 <= eCorr <= 31) as Hbounds.
+  {
+    destruct HH as [H1 | [H2 | H3]].
+    - clear -H1; lia.
+    - cbv in H2; discriminate.
+    - clear -H3; lia.
+  }
+  rewrite !Z.shiftl_mul_pow2 by (destruct Hbounds; lia).
+  unfold AddrSz, Xlen, LgXlen, CapBSz, LgAddrSz, CapTSz, CapcTSz.
+  change (0 + 9 + (32 - 9) + (32 + 2 - (0 + 9 + (32 - 9)))) with 34.
+  change (0 + 9 + (32 - 9) + (32 + 1 - (0 + 9 + (32 - 9)))) with 33.
+  rewrite (unsigned_app_zero (n:=9 + 23) (m:=2)) by solve_lia.
+  rewrite (unsigned_app_zero (n:=9 + 23) (m:=1)) by solve_lia.
+  change (32 - 9) with 23 in *.
+  change (0 + 9) with 9 in *.
+  rewrite !unsigned_app_val by solve_lia.
+  rewrite Zmod.unsigned_add.
+  rewrite Zmod.add_0_l.
+  change (2^0) with 1.
+  change (2^9) with 512.
+  change (2^1) with 2.
+  change (Zmod.unsigned (Zmod.zero : bits 0)) with 0.
+  change (Zmod.unsigned (Zmod.zero : bits 1)) with 0.
+  change (Zmod.unsigned (Zmod.one : bits 1)) with 1.
+  match goal with
+  | |- (((Zmod.unsigned ?T + (?A + ?tHi) mod 2^23 * 512) * 2^eCorr) mod 2^34 -
+        ((Zmod.unsigned ?B + ?A * 512) * 2^eCorr) mod 2^33 <= 511 * 2^eCorr) =>
+      set (T_bits := T); set (B_bits := B); set (tHi_term := tHi)
+  end.
+  match goal with
+  | |- context [ Zmod.unsigned ?X + tHi_term ] =>
+      remember (Zmod.unsigned X) as aTopB_val eqn:HaTopB_def
+  end.
+  remember (Zmod.unsigned T_bits) as T_val eqn:HT_def.
+  remember (Zmod.unsigned B_bits) as B_val eqn:HB_def.
+  assert (HB: 0 <= B_val < 512).
+  { rewrite HB_def. unfold B_bits. apply (@unsigned_range_nonneg 9). lia. }
+  assert (HT: 0 <= T_val < 512).
+  { rewrite HT_def. unfold T_bits. apply (@unsigned_range_nonneg 9). lia. }
+  assert (HaTopB: 0 <= aTopB_val < 2^23).
+  { rewrite HaTopB_def. apply (@unsigned_range_nonneg 23). lia. }
+  assert (HtHi: tHi_term = (if T_val <? B_val then 1 else 0)).
+  { unfold tHi_term. rewrite HT_def, HB_def. unfold T_bits, B_bits.
+    unfold Zmod.app.
+    rewrite !Zmod.unsigned_of_Z.
+    change (Zmod.unsigned (Zmod.zero: bits (23 - 1))) with 0.
+    change (Zmod.unsigned (Zmod.zero: bits 0)) with 0.
+    rewrite !Z.shiftl_0_l, !Z.lor_0_l, !Z.lor_0_r, !Z.shiftl_0_r.
+    change (1 + (23 - 1)) with 23.
+    change (2^23) with 8388608.
+    change (0 + 8) with 8 in *.
+    change (0 + 8 + 1) with 9 in *.
+    destruct (Zmod.unsigned (Fst (Snd (Snd (Snd (Snd (Snd (Snd cap))))))) <? Zmod.unsigned (Fst (Snd (Snd (Snd (Snd (Snd cap))))))).
+    - change (Zmod.unsigned (Zmod.one : bits 1) mod 8388608) with 1; reflexivity.
+    - change (Zmod.unsigned (Zmod.zero : bits 1) mod 8388608) with 0; reflexivity. }
+  rewrite HtHi.
+  assert (Hpow34: 0 < 2^34) by reflexivity.
+  assert (Hpow33: 0 < 2^33) by reflexivity.
+  assert (Hpow23: 0 < 2^23) by reflexivity.
+  destruct (T_val <? B_val) eqn:H_TB.
+  - apply Z.ltb_lt in H_TB.
+    destruct (Z.eq_dec (aTopB_val + 1) (2^23)).
+    + rewrite e. change (2^23 mod 2^23) with 0.
+      rewrite Z.mul_0_l, Z.add_0_r.
+      assert (Hpos_e: 0 <= 2^eCorr) by (apply Z.pow_nonneg; lia).
+      assert (HT_pos: 0 <= Zmod.unsigned T_bits * 2^eCorr).
+      { apply Z.mul_nonneg_nonneg; [apply (@unsigned_range_nonneg 9); lia | apply Z.pow_nonneg; lia]. }
+      pose proof (zmod_le_self (Zmod.unsigned T_bits * 2^eCorr) (2^34) HT_pos Hpow34) as Htop_le.
+      assert (HT_le: Zmod.unsigned T_bits * 2^eCorr <= 511 * 2^eCorr).
+      { rewrite <- HT_def. apply Z.mul_le_mono_nonneg_r; [apply Z.pow_nonneg; lia | lia]. }
+      pose proof (Z.mod_pos_bound ((Zmod.unsigned B_bits + aTopB_val * 512) * 2^eCorr) (2^33) Hpow33) as [Hbase_mod _].
+      apply Z.le_trans with ((Zmod.unsigned T_bits * 2^eCorr) mod 2^34); [apply -> Z.le_sub_nonneg; exact Hbase_mod |].
+      apply Z.le_trans with (Zmod.unsigned T_bits * 2^eCorr); [exact Htop_le | exact HT_le].
+    + rewrite (Z.mod_small (aTopB_val + 1) (2^23)) by lia.
+      match goal with
+      | |- (?LHS_term mod 2^34 - ?RHS_term mod 2^33 <= _) =>
+          set (LHS := LHS_term); set (RHS := RHS_term)
+      end.
+      set (A := RHS).
+      set (K := LHS - A).
+      assert (Htop_eq: LHS = A + K) by (unfold K; ring).
+      rewrite Htop_eq.
+      assert (HK_eq: K = (T_val + 512 - B_val) * 2^eCorr).
+      { unfold K, LHS, A, RHS.
+        rewrite <- !Z.mul_sub_distr_r.
+        f_equal.
+        rewrite HT_def, HB_def.
+        assert (H_alg : forall (x y a : Z), x + (a + 1) * 512 - (y + a * 512) = x + 512 - y) by (intros; ring).
+        apply H_alg. }
+      assert (Hdiff: (T_val + 512 - B_val) <= 511) by (clear -H_TB; lia).
+      assert (Hdiff_pos: 0 <= K).
+      { rewrite HK_eq. apply Z.mul_nonneg_nonneg; [clear -HT HB H_TB; lia | apply Z.pow_nonneg; lia]. }
+      assert (Hdiff_le: K <= 511 * 2^eCorr).
+      { rewrite HK_eq. apply Z.mul_le_mono_nonneg_r; [apply Z.pow_nonneg; lia | exact Hdiff]. }
+      assert (0 <= A).
+      { unfold A, RHS. apply Z.mul_nonneg_nonneg; [| apply Z.pow_nonneg; lia].
+        destruct HB as [HB_pos _].
+        destruct HaTopB as [HaTopB_pos _].
+        rewrite <- HB_def.
+        clear -HB_pos HaTopB_pos.
+        lia. }
+      assert (Hdiv: A mod 2^34 = A mod 2^33 \/ A mod 2^34 = A mod 2^33 + 2^33).
+      { pose proof (Z.mod_pos_bound A (2^34) Hpow34) as [HA0 HA34].
+        pose proof (Z.div_pos (A mod 2^34) (2^33) HA0 Hpow33) as Hdiv_pos.
+        assert (Hdiv_lt: (A mod 2^34) / 2^33 < 2) by (apply Z.div_lt_upper_bound; lia).
+        assert (Hdiv_cases: (A mod 2^34) / 2^33 = 0 \/ (A mod 2^34) / 2^33 = 1) by lia.
+        pose proof (Z.div_mod (A mod 2^34) (2^33) ltac:(lia)) as Hdm.
+        assert (Hmod34: (A mod 2^34) mod 2^33 = A mod 2^33).
+        { rewrite (Z.div_mod A (2^34)) at 2 by lia.
+          assert (Heq: 2^34 * (A / 2^34) = (2 * (A / 2^34)) * 2^33) by lia.
+          rewrite Heq, Z.add_comm, Z.mod_add by lia. reflexivity. }
+        rewrite Hmod34 in Hdm.
+        destruct Hdiv_cases as [Hd0 | Hd1]; [left | right]; rewrite Hd0 in Hdm || rewrite Hd1 in Hdm; lia. }
+      destruct Hdiv as [Hdiv | Hdiv].
+      * assert (H_ak_eq: (A + K) mod 2^34 = (A mod 2^33 + K) mod 2^34).
+        { rewrite <- (Z.add_mod_idemp_l A K (2^34)) by lia. rewrite Hdiv. reflexivity. }
+        rewrite H_ak_eq.
+        assert (H_AK_nonneg: 0 <= A mod 2^33 + K).
+        { pose proof (Z.mod_pos_bound A (2^33) Hpow33); lia. }
+        pose proof (zmod_le_self (A mod 2^33 + K) (2^34) H_AK_nonneg Hpow34) as H_top_le.
+        apply Z.le_trans with ((A mod 2^33 + K) - A mod 2^33).
+        { apply Z.sub_le_mono_r. exact H_top_le. }
+        assert (HeqK: (A mod 2^33 + K) - A mod 2^33 = K) by ring.
+        rewrite HeqK. exact Hdiff_le.
+      * assert (H_ak_eq: (A + K) mod 2^34 = (A mod 2^33 + 2^33 + K) mod 2^34).
+        { rewrite <- (Z.add_mod_idemp_l A K (2^34)) by lia. rewrite Hdiv. reflexivity. }
+        rewrite H_ak_eq.
+        pose proof (Z.mod_pos_bound (A mod 2^33 + 2^33 + K) (2^34) Hpow34) as [Hmod_lb Hmod_ub].
+        assert (H_AK_nonneg: 0 <= A mod 2^33 + 2^33 + K).
+        { pose proof (Z.mod_pos_bound A (2^33) Hpow33); lia. }
+        pose proof (zmod_le_self (A mod 2^33 + 2^33 + K) (2^34) H_AK_nonneg Hpow34).
+        destruct (Z.lt_ge_cases (A mod 2^33 + 2^33 + K) (2^34)).
+        -- rewrite (Z.mod_small (A mod 2^33 + 2^33 + K) (2^34)) by (split; [pose proof (Z.mod_pos_bound A (2^33) Hpow33); lia | lia]).
+           assert (H_a_ub: A < 2^33).
+           { unfold A, RHS.
+             match goal with |- (Zmod.unsigned ?B_term + _) * _ < _ =>
+               change (Zmod.unsigned B_term) with (Zmod.unsigned B_bits)
+             end.
+             rewrite <- HB_def.
+             assert (H_addr: 0 <= Zmod.unsigned addr < 2^32) by (apply (@unsigned_range_nonneg 32); lia).
+             assert (H_atb_le: aTopB_val <= (2^32 - 1) / (512 * 2^eCorr)).
+             { rewrite HaTopB_def.
+               match goal with |- context [ if ?C then _ else _ ] => destruct C eqn:Hnz end.
+               - rewrite Zmod.add_0_l.
+                 pose proof (@unsigned_range_nonneg 23 (Zmod_lastn 23 (Zmod.sru addr eCorr)) ltac:(lia)) as [Ha0 Ha1].
+                 assert (Ha_pos: 1 <= Zmod.unsigned (Zmod_lastn 23 (Zmod.sru addr eCorr))).
+                 { destruct (Z.eq_dec (Zmod.unsigned (Zmod_lastn 23 (Zmod.sru addr eCorr))) 0) as [e0 | n0]; [|lia].
+                   exfalso.
+                   assert (H_zero: Zmod_lastn 23 (Zmod.sru addr eCorr) = Zmod.zero).
+                   { apply Zmod.unsigned_inj. rewrite e0. reflexivity. }
+                   rewrite H_zero, Zmod.eqb_refl in Hnz. discriminate. }
+                 match goal with
+                 | |- context [ Zmod.not ?App_term ] =>
+                     assert (Hb_le: 0 <= Zmod.unsigned App_term <= 1);
+                     [ unfold Zmod.app; rewrite Zmod.unsigned_of_Z;
+                       change (Zmod.unsigned (Zmod.zero: bits (23 - 1))) with 0;
+                       rewrite Z.shiftl_0_l, Z.lor_0_r;
+                       change (1 + (23 - 1)) with 23;
+                       change (2^23) with 8388608;
+                       destruct (_ <? _); [change (Zmod.unsigned (Zmod.one: bits 1)) with 1; change (1 mod 8388608) with 1 | change (Zmod.unsigned (Zmod.zero: bits 1)) with 0; change (0 mod 8388608) with 0]; lia
+                     | ]
+                 end.
+                 match goal with
+                 | |- Zmod.unsigned ?T <= _ =>
+                     assert (H_sub_le: Zmod.unsigned T <= Zmod.unsigned (Zmod_lastn 23 (Zmod.sru addr eCorr)));
+                     [ rewrite !Zmod.unsigned_add;
+                       rewrite not_bits23_val;
+                       change (Zmod.unsigned (Zmod.one: bits 23)) with 1;
+                       change (2^23) with 8388608 in *;
+                       apply eval_sub_le_23; [split; [exact Ha_pos | exact Ha1] | exact Hb_le]
+                     | ]
+                 end.
+                 apply Z.le_trans with (Zmod.unsigned (Zmod_lastn 23 (Zmod.sru addr eCorr))); [exact H_sub_le|].
+                 rewrite unsigned_lastn_23_32.
+                 rewrite unsigned_sru_pos by lia.
+                 rewrite Z.shiftr_div_pow2 by lia.
+                 rewrite Z.div_div by lia.
+                 rewrite (Z.mul_comm 512 (2^eCorr)).
+                 apply Z.div_le_mono; lia.
+               - change (Zmod.unsigned (Zmod.zero: bits 23)) with 0.
+                 assert (0 < 512 * 2^eCorr) by (assert (0 < 2^eCorr) by (apply Z.pow_pos_nonneg; lia); lia).
+                 apply Z.div_pos; lia. }
+             assert (0 < 512 * 2^eCorr) by (assert (0 < 2^eCorr) by (apply Z.pow_pos_nonneg; lia); lia).
+             assert (aTopB_val * 512 * 2^eCorr <= 2^32 - 1).
+             { rewrite <- Z.mul_assoc.
+               apply Z.le_trans with (((2^32 - 1) / (512 * 2^eCorr)) * (512 * 2^eCorr)).
+               - apply Z.mul_le_mono_nonneg_r; lia.
+               - assert (Hdiv_mod := Z.div_mod (2^32 - 1) (512 * 2^eCorr) ltac:(lia)).
+                 pose proof (Z.mod_pos_bound (2^32 - 1) (512 * 2^eCorr) ltac:(lia)).
+                 lia. }
+             assert (B_val * 2^eCorr < 2^32).
+             { destruct (Z.le_gt_cases eCorr 23).
+               - apply Z.le_lt_trans with (511 * 2^23).
+                 + apply Z.mul_le_mono_nonneg; [lia | lia | lia | apply Z.pow_le_mono_r; lia].
+                 + lia.
+               - assert (H_div0: (2^32 - 1) / (512 * 2^eCorr) = 0).
+                 { apply Z.div_small. split; [lia|].
+                   assert (2^32 <= 512 * 2^eCorr).
+                   { change (2^32) with (512 * 2^23). apply Z.mul_le_mono_nonneg_l; [lia | apply Z.pow_le_mono_r; lia]. }
+                   lia. }
+                 rewrite H_div0 in H_atb_le.
+                 assert (aTopB_val = 0) by lia.
+                 subst aTopB_val.
+                 apply Z.le_lt_trans with (511 * 2^31).
+                 + apply Z.mul_le_mono_nonneg; [lia | lia | lia | apply Z.pow_le_mono_r; lia].
+                 + lia. }
+             assert ((B_val + aTopB_val * 512) * 2^eCorr = B_val * 2^eCorr + aTopB_val * 512 * 2^eCorr) by lia.
+             rewrite H2. lia. }
+           assert (HA34: A mod 2^34 = A) by (apply Z.mod_small; lia).
+           assert (HA33: A mod 2^33 = A) by (apply Z.mod_small; lia).
+           rewrite HA34, HA33 in Hdiv. lia.
+        -- assert ((A mod 2^33 + 2^33 + K) mod 2^34 = (A mod 2^33 + 2^33 + K) - 2^34).
+           { apply Z.mod_unique with (q:=1); lia. }
+           rewrite H0.
+           apply Z.le_trans with K; [lia | exact Hdiff_le].
+  - apply Z.ltb_ge in H_TB.
+    rewrite Z.add_0_r.
+    rewrite (Z.mod_small aTopB_val (2^23)) by lia.
+    match goal with
+    | |- (?LHS_term mod 2^34 - ?RHS_term mod 2^33 <= _) =>
+        set (LHS := LHS_term); set (RHS := RHS_term)
+    end.
+    set (A := RHS).
+    set (K := LHS - A).
+    assert (Htop_eq: LHS = A + K) by (unfold K; ring).
+    rewrite Htop_eq.
+    assert (HK_eq: K = (T_val - B_val) * 2^eCorr).
+    { unfold K, LHS, A, RHS.
+      rewrite <- !Z.mul_sub_distr_r.
+      f_equal.
+      rewrite HT_def, HB_def.
+      assert (H_alg : forall (x y a : Z), x + a * 512 - (y + a * 512) = x - y) by (intros; ring).
+      apply H_alg. }
+    assert (Hdiff: (T_val - B_val) <= 511) by (clear -HT HB H_TB; lia).
+    assert (Hdiff_pos: 0 <= K).
+    { rewrite HK_eq. apply Z.mul_nonneg_nonneg; [clear -HT HB H_TB; lia | apply Z.pow_nonneg; lia]. }
+    assert (Hdiff_le: K <= 511 * 2^eCorr).
+    { rewrite HK_eq. apply Z.mul_le_mono_nonneg_r; [apply Z.pow_nonneg; lia | exact Hdiff]. }
+    assert (0 <= A).
+    { unfold A, RHS. apply Z.mul_nonneg_nonneg; [| apply Z.pow_nonneg; lia].
+      destruct HB as [HB_pos _].
+      destruct HaTopB as [HaTopB_pos _].
+      rewrite <- HB_def.
+      clear -HB_pos HaTopB_pos.
+      lia. }
+    assert (Hdiv: A mod 2^34 = A mod 2^33 \/ A mod 2^34 = A mod 2^33 + 2^33).
+    { pose proof (Z.mod_pos_bound A (2^34) Hpow34) as [HA0 HA34].
+      pose proof (Z.div_pos (A mod 2^34) (2^33) HA0 Hpow33) as Hdiv_pos.
+      assert (Hdiv_lt: (A mod 2^34) / 2^33 < 2) by (apply Z.div_lt_upper_bound; lia).
+      assert (Hdiv_cases: (A mod 2^34) / 2^33 = 0 \/ (A mod 2^34) / 2^33 = 1) by lia.
+      pose proof (Z.div_mod (A mod 2^34) (2^33) ltac:(lia)) as Hdm.
+      assert (Hmod34: (A mod 2^34) mod 2^33 = A mod 2^33).
+      { rewrite (Z.div_mod A (2^34)) at 2 by lia.
+        assert (Heq: 2^34 * (A / 2^34) = (2 * (A / 2^34)) * 2^33) by lia.
+        rewrite Heq, Z.add_comm, Z.mod_add by lia. reflexivity. }
+      rewrite Hmod34 in Hdm.
+      destruct Hdiv_cases as [Hd0 | Hd1]; [left | right]; rewrite Hd0 in Hdm || rewrite Hd1 in Hdm; lia. }
+    destruct Hdiv as [Hdiv | Hdiv].
+    + assert (H_ak_eq: (A + K) mod 2^34 = (A mod 2^33 + K) mod 2^34).
+      { rewrite <- (Z.add_mod_idemp_l A K (2^34)) by lia. rewrite Hdiv. reflexivity. }
+      rewrite H_ak_eq.
+      assert (H_AK_nonneg: 0 <= A mod 2^33 + K).
+      { pose proof (Z.mod_pos_bound A (2^33) Hpow33); lia. }
+      pose proof (zmod_le_self (A mod 2^33 + K) (2^34) H_AK_nonneg Hpow34) as H_top_le.
+      apply Z.le_trans with ((A mod 2^33 + K) - A mod 2^33).
+      { apply Z.sub_le_mono_r. exact H_top_le. }
+      assert (HeqK: (A mod 2^33 + K) - A mod 2^33 = K) by ring.
+      rewrite HeqK. exact Hdiff_le.
+    + assert (H_ak_eq: (A + K) mod 2^34 = (A mod 2^33 + 2^33 + K) mod 2^34).
+      { rewrite <- (Z.add_mod_idemp_l A K (2^34)) by lia. rewrite Hdiv. reflexivity. }
+      rewrite H_ak_eq.
+      pose proof (Z.mod_pos_bound (A mod 2^33 + 2^33 + K) (2^34) Hpow34) as [Hmod_lb Hmod_ub].
+      assert (H_AK_nonneg: 0 <= A mod 2^33 + 2^33 + K).
+      { pose proof (Z.mod_pos_bound A (2^33) Hpow33); lia. }
+      pose proof (zmod_le_self (A mod 2^33 + 2^33 + K) (2^34) H_AK_nonneg Hpow34).
+      destruct (Z.lt_ge_cases (A mod 2^33 + 2^33 + K) (2^34)).
+      * rewrite (Z.mod_small (A mod 2^33 + 2^33 + K) (2^34)) by (split; [pose proof (Z.mod_pos_bound A (2^33) Hpow33); lia | lia]).
+        assert (H_a_ub: A < 2^33).
+        { unfold A, RHS.
+          match goal with |- (Zmod.unsigned ?B_term + _) * _ < _ =>
+            change (Zmod.unsigned B_term) with (Zmod.unsigned B_bits)
+          end.
+          rewrite <- HB_def.
+          assert (H_addr: 0 <= Zmod.unsigned addr < 2^32) by (apply (@unsigned_range_nonneg 32); lia).
+          assert (H_atb_le: aTopB_val <= (2^32 - 1) / (512 * 2^eCorr)).
+          { rewrite HaTopB_def.
+            match goal with |- context [ if ?C then _ else _ ] => destruct C eqn:Hnz end.
+            - rewrite Zmod.add_0_l.
+              pose proof (@unsigned_range_nonneg 23 (Zmod_lastn 23 (Zmod.sru addr eCorr)) ltac:(lia)) as [Ha0 Ha1].
+              assert (Ha_pos: 1 <= Zmod.unsigned (Zmod_lastn 23 (Zmod.sru addr eCorr))).
+              { destruct (Z.eq_dec (Zmod.unsigned (Zmod_lastn 23 (Zmod.sru addr eCorr))) 0) as [e0 | n0]; [|lia].
+                exfalso.
+                assert (H_zero: Zmod_lastn 23 (Zmod.sru addr eCorr) = Zmod.zero).
+                { apply Zmod.unsigned_inj. rewrite e0. reflexivity. }
+                rewrite H_zero, Zmod.eqb_refl in Hnz. discriminate. }
+              match goal with
+              | |- context [ Zmod.not ?App_term ] =>
+                  assert (Hb_le: 0 <= Zmod.unsigned App_term <= 1);
+                  [ unfold Zmod.app; rewrite Zmod.unsigned_of_Z;
+                    change (Zmod.unsigned (Zmod.zero: bits (23 - 1))) with 0;
+                    rewrite Z.shiftl_0_l, Z.lor_0_r;
+                    change (1 + (23 - 1)) with 23;
+                    change (2^23) with 8388608;
+                    destruct (_ <? _); [change (Zmod.unsigned (Zmod.one: bits 1)) with 1; change (1 mod 8388608) with 1 | change (Zmod.unsigned (Zmod.zero: bits 1)) with 0; change (0 mod 8388608) with 0]; lia
+                  | ]
+              end.
+              match goal with
+              | |- Zmod.unsigned ?T <= _ =>
+                  assert (H_sub_le: Zmod.unsigned T <= Zmod.unsigned (Zmod_lastn 23 (Zmod.sru addr eCorr)));
+                  [ rewrite !Zmod.unsigned_add;
+                    rewrite not_bits23_val;
+                    change (Zmod.unsigned (Zmod.one: bits 23)) with 1;
+                    change (2^23) with 8388608 in *;
+                    apply eval_sub_le_23; [split; [exact Ha_pos | exact Ha1] | exact Hb_le]
+                  | ]
+              end.
+              apply Z.le_trans with (Zmod.unsigned (Zmod_lastn 23 (Zmod.sru addr eCorr))); [exact H_sub_le|].
+              rewrite unsigned_lastn_23_32.
+              rewrite unsigned_sru_pos by lia.
+              rewrite Z.shiftr_div_pow2 by lia.
+              rewrite Z.div_div by lia.
+              rewrite (Z.mul_comm 512 (2^eCorr)).
+              apply Z.div_le_mono; lia.
+            - change (Zmod.unsigned (Zmod.zero: bits 23)) with 0.
+              assert (0 < 512 * 2^eCorr) by (assert (0 < 2^eCorr) by (apply Z.pow_pos_nonneg; lia); lia).
+              apply Z.div_pos; lia. }
+          assert (0 < 512 * 2^eCorr) by (assert (0 < 2^eCorr) by (apply Z.pow_pos_nonneg; lia); lia).
+          assert (aTopB_val * 512 * 2^eCorr <= 2^32 - 1).
+          { rewrite <- Z.mul_assoc.
+            apply Z.le_trans with (((2^32 - 1) / (512 * 2^eCorr)) * (512 * 2^eCorr)).
+            - apply Z.mul_le_mono_nonneg_r; lia.
+            - assert (Hdiv_mod := Z.div_mod (2^32 - 1) (512 * 2^eCorr) ltac:(lia)).
+              pose proof (Z.mod_pos_bound (2^32 - 1) (512 * 2^eCorr) ltac:(lia)).
+              lia. }
+          assert (B_val * 2^eCorr < 2^32).
+          { destruct (Z.le_gt_cases eCorr 23).
+            - apply Z.le_lt_trans with (511 * 2^23).
+              + apply Z.mul_le_mono_nonneg; [lia | lia | lia | apply Z.pow_le_mono_r; lia].
+              + lia.
+            - assert (H_div0: (2^32 - 1) / (512 * 2^eCorr) = 0).
+              { apply Z.div_small. split; [lia|].
+                assert (2^32 <= 512 * 2^eCorr).
+                { change (2^32) with (512 * 2^23). apply Z.mul_le_mono_nonneg_l; [lia | apply Z.pow_le_mono_r; lia]. }
+                lia. }
+              rewrite H_div0 in H_atb_le.
+              assert (aTopB_val = 0) by lia.
+              subst aTopB_val.
+              apply Z.le_lt_trans with (511 * 2^31).
+              + apply Z.mul_le_mono_nonneg; [lia | lia | lia | apply Z.pow_le_mono_r; lia].
+              + lia. }
+          assert ((B_val + aTopB_val * 512) * 2^eCorr = B_val * 2^eCorr + aTopB_val * 512 * 2^eCorr) by lia.
+          rewrite H2. lia. }
+        assert (HA34: A mod 2^34 = A) by (apply Z.mod_small; lia).
+        assert (HA33: A mod 2^33 = A) by (apply Z.mod_small; lia).
+        rewrite HA34, HA33 in Hdiv. lia.
+      * assert ((A mod 2^33 + 2^33 + K) mod 2^34 = (A mod 2^33 + 2^33 + K) - 2^34).
+        { apply Z.mod_unique with (q:=1); lia. }
+        rewrite H0.
+        apply Z.le_trans with K; [lia | exact Hdiff_le].
+Qed.
+
+Lemma bounds_E_le_ecap_ECorrected : forall (cap: type Cap) (addr: bits AddrSz) (base length: bits Xlen) (isRoundDown: type Bool) (ecap: type ECap) (bounds: type BoundsRes),
+  ecap = evalLetExpr (DecodeCap cap addr) ->
+  bounds = evalLetExpr (Bounds base length isRoundDown) ->
+  (Zmod.to_Z base >= Zmod.to_Z (ecap@%"base") /\ Zmod.to_Z base + Zmod.to_Z length <= Zmod.to_Z (ecap@%"top")) ->
+  Zmod.to_Z (evalExpr (get_E_from_cE (bounds@%"cE"))) <= (Zmod.to_Z (evalExpr (get_ECorrected_from_E (evalExpr (get_E_from_cE (cap@%"cE")))))).
+Proof.
+  intros cap addr base length isRoundDown ecap bounds H_ecap H_bounds [H_base_ge H_top_le].
+  pose proof (bounds_E_bound bounds) as Hb.
+  pose proof (ecap_E_bound cap) as He.
+  set (ECorrected := Zmod.to_Z (evalExpr (get_ECorrected_from_E (evalExpr (get_E_from_cE (cap@%"cE")))))).
+  fold ECorrected in He.
+  set (ef := Zmod.to_Z (evalExpr (get_E_from_cE (bounds@%"cE")))).
+  fold ef in Hb.
+  set (clz := evalLetExpr (countLeadingZerosLoop ExpSz (mkBoolArray 23 (Var type (Bit 23) (Zmod_lastn 23 length))) (PosDef.Pos.to_nat 23) false Zmod.zero)).
+  assert (Hclz_bound: 0 <= Zmod.unsigned clz <= 23).
+  { pose proof (@countLeadingZerosArray_bound_5 23%nat (mkBoolArray 23 (Var type (Bit 23) (Zmod_lastn 23 length))) ltac:(lia)) as Hclz_ub.
+    unfold countLeadingZerosArray in Hclz_ub.
+    cbn [evalLetExpr evalExpr] in Hclz_ub.
+    change (PosDef.Pos.to_nat 23) with 23%nat in Hclz_ub.
+    change (ExpSz) with 5.
+    pose proof (@unsigned_range_nonneg 5 clz ltac:(lia)) as [Hclz_lb _].
+    split; [exact Hclz_lb | exact Hclz_ub]. }
+  assert (Hclz_le23: Zmod.unsigned clz <= 23) by lia.
+  destruct (Z.le_gt_cases (Zmod.unsigned clz) 22) as [Hclz_le22 | Hclz_gt22].
+  - pose proof (@bounds_Eb_le_24_sub_clz base length isRoundDown bounds clz H_bounds eq_refl Hclz_le22) as H_ef_le.
+    pose proof (@length_ge_pow2_clz length clz eq_refl Hclz_le22) as H_len_ge.
+    unfold ef in *.
+    pose proof (ecap_top_minus_base_le cap addr ecap H_ecap) as Htop_base.
+    fold ECorrected in Htop_base.
+    assert (H_len_le: Zmod.unsigned length <= 511 * 2^ECorrected).
+    { unfold Zmod.to_Z in *.
+      change (Zmod.Private_to_Z length) with (Zmod.unsigned length) in *.
+      lia. }
+    assert (23 - Zmod.unsigned clz <= ECorrected).
+    { apply (clz_le_22_imp_E_le (Zmod.unsigned clz) ECorrected (Zmod.unsigned length)); try lia; try exact H_len_ge; try exact H_len_le. }
+    destruct isRoundDown.
+    + subst bounds clz. unfold Bounds, evalLetExpr.
+      cbn -[Zmod.to_Z Zmod.unsigned Zmod.add Zmod.mul Zmod.sub Zmod.sru Zmod.slu Z.pow Z.add Z.mul Z.sub Z.div Z.rem Z.modulo Zmod.slice Zmod.firstn Zmod_lastn Z.shiftr Z.shiftl Zmod.and Zmod.or Zmod.xor Z.lor Z.land].
+      unfold ExpSz, AddrSz, CapBSz, Xlen in *.
+      change (32 - 9) with 23 in *.
+      change (32 + 1 - 9) with 24 in *.
+      change (32 + 2 - 9) with 25 in *.
+      change (PosDef.Pos.to_nat 23) with 23%nat in *.
+      change (PosDef.Pos.to_nat 32) with 32%nat in *.
+      change (Z.to_nat 23) with 23%nat in *.
+      unfold Zmod.to_Z.
+      destruct (_ <? _) eqn:H_slt.
+      * rewrite cE_decode_id.
+        -- rewrite Zmod.add_0_l in H_slt.
+           change (bits.of_Z 5 24) with (bits.of_Z ExpSz (32 + 1 - 9)) in H_slt.
+           rewrite e_init_24_val in H_slt by exact Hclz_le23.
+           apply Z.ltb_lt in H_slt.
+           lia.
+        -- intro H_eq.
+           apply (f_equal (@Zmod.unsigned 32)) in H_eq.
+           rewrite Zmod.unsigned_of_Z in H_eq.
+           change ((-1) mod 32) with 31 in H_eq.
+           apply Z.ltb_lt in H_slt.
+           rewrite Zmod.add_0_l in H_slt.
+           change (bits.of_Z 5 24) with (bits.of_Z ExpSz (32 + 1 - 9)) in H_slt.
+           rewrite e_init_24_val in H_slt by exact Hclz_le23.
+           lia.
+      * rewrite cE_decode_id; [ | change (bits.of_Z 5 24) with (bits.of_Z ExpSz (32 + 1 - 9)); apply e_init_not_31; lia ].
+        rewrite Zmod.add_0_l.
+        change (bits.of_Z 5 24) with (bits.of_Z ExpSz (32 + 1 - 9)).
+        rewrite e_init_24_val by exact Hclz_le23.
+        destruct (Zmod.unsigned (evalLetExpr (countLeadingZerosLoop 5 (mkBoolArray 23 (Var type (Bit 23) (Zmod_lastn 23 length))) 23 false Zmod.zero)) =? 0); lia.
+    + destruct (Z.lt_ge_cases (23 - Zmod.unsigned clz) ECorrected).
+      * lia.
+      * assert (Heq_e: 23 - Zmod.unsigned clz = ECorrected) by lia.
+        subst bounds clz. unfold Bounds, evalLetExpr.
+        cbn -[Zmod.to_Z Zmod.unsigned Zmod.add Zmod.mul Zmod.sub Zmod.sru Zmod.slu Z.pow Z.add Z.mul Z.sub Z.div Z.rem Z.modulo Zmod.slice Zmod.firstn Zmod_lastn Z.shiftr Z.shiftl Zmod.and Zmod.or Zmod.xor Z.lor Z.land].
+        unfold ExpSz, AddrSz, CapBSz, Xlen in *.
+        change (32 - 9) with 23 in *.
+        change (32 + 1 - 9) with 24 in *.
+        change (32 + 2 - 9) with 25 in *.
+        change (PosDef.Pos.to_nat 23) with 23%nat in *.
+        change (PosDef.Pos.to_nat 32) with 32%nat in *.
+        change (Z.to_nat 23) with 23%nat in *.
+        unfold Zmod.to_Z.
+        rewrite cE_decode_id; [ | change (bits.of_Z 5 24) with (bits.of_Z ExpSz (32 + 1 - 9)); apply e_init_not_31; lia ].
+        rewrite Zmod.add_0_l.
+        change (bits.of_Z 5 24) with (bits.of_Z ExpSz (32 + 1 - 9)).
+        rewrite e_init_24_val by exact Hclz_le23.
+        destruct (_ <? _); [lia | lia].
+  - destruct isRoundDown.
+    + subst bounds clz. unfold Bounds, evalLetExpr.
+      cbn -[Zmod.to_Z Zmod.unsigned Zmod.add Zmod.mul Zmod.sub Zmod.sru Zmod.slu Z.pow Z.add Z.mul Z.sub Z.div Z.rem Z.modulo Zmod.slice Zmod.firstn Zmod_lastn Z.shiftr Z.shiftl Zmod.and Zmod.or Zmod.xor Z.lor Z.land].
+      unfold ExpSz, AddrSz, CapBSz, Xlen in *.
+      change (32 - 9) with 23 in *.
+      change (32 + 1 - 9) with 24 in *.
+      change (32 + 2 - 9) with 25 in *.
+      change (PosDef.Pos.to_nat 23) with 23%nat in *.
+      change (PosDef.Pos.to_nat 32) with 32%nat in *.
+      change (Z.to_nat 23) with 23%nat in *.
+      unfold Zmod.to_Z.
+      assert (Hclz23: Zmod.unsigned (evalLetExpr (countLeadingZerosLoop 5 (mkBoolArray 23 (Var type (Bit 23) (Zmod_lastn 23 length))) 23 false Zmod.zero)) = 23) by lia.
+      rewrite cE_decode_id; [ | change (bits.of_Z 5 24) with (bits.of_Z ExpSz (32 + 1 - 9)); apply e_init_not_31; lia ].
+      rewrite Zmod.add_0_l.
+      change (bits.of_Z 5 24) with (bits.of_Z ExpSz (32 + 1 - 9)).
+      rewrite e_init_24_val by exact Hclz_le23.
+      rewrite Hclz23. change (23 - 23) with 0.
+      destruct (23 =? 0); lia.
+    + destruct (Z.eq_dec ECorrected 0).
+      * subst ECorrected.
+        pose proof (ecap_top_minus_base_le cap addr ecap H_ecap) as Htop_base.
+        assert (H_len_le: Zmod.unsigned length <= 511 * 2^0).
+        { change (2^0) with 1. rewrite Z.mul_1_r in *.
+          unfold Zmod.to_Z in *.
+          change (Zmod.Private_to_Z length) with (Zmod.unsigned length) in *.
+          lia. }
+        change (2^0) with 1 in H_len_le. rewrite Z.mul_1_r in H_len_le.
+        subst bounds clz. unfold Bounds, evalLetExpr.
+        cbn -[Zmod.to_Z Zmod.unsigned Zmod.add Zmod.mul Zmod.sub Zmod.sru Zmod.slu Z.pow Z.add Z.mul Z.sub Z.div Z.rem Z.modulo Zmod.slice Zmod.firstn Zmod_lastn Z.shiftr Z.shiftl Zmod.and Zmod.or Zmod.xor Z.lor Z.land].
+        unfold ExpSz, AddrSz, CapBSz, Xlen in *.
+        change (32 - 9) with 23 in *.
+        change (32 + 1 - 9) with 24 in *.
+        change (32 + 2 - 9) with 25 in *.
+        change (PosDef.Pos.to_nat 23) with 23%nat in *.
+        change (PosDef.Pos.to_nat 32) with 32%nat in *.
+        change (Z.to_nat 23) with 23%nat in *.
+        unfold Zmod.to_Z.
+        assert (Hclz23: Zmod.unsigned (evalLetExpr (countLeadingZerosLoop 5 (mkBoolArray 23 (Var type (Bit 23) (Zmod_lastn 23 length))) 23 false Zmod.zero)) = 23) by lia.
+        rewrite cE_decode_id; [ | change (bits.of_Z 5 24) with (bits.of_Z ExpSz (32 + 1 - 9)); apply e_init_not_31; lia ].
+        rewrite Zmod.add_0_l.
+        change (bits.of_Z 5 24) with (bits.of_Z ExpSz (32 + 1 - 9)).
+        rewrite e_init_24_val by exact Hclz_le23.
+        rewrite Hclz23. change (23 - 23) with 0.
+        destruct (_ <? _); lia.
+      * subst bounds clz. unfold Bounds, evalLetExpr.
+        cbn -[Zmod.to_Z Zmod.unsigned Zmod.add Zmod.mul Zmod.sub Zmod.sru Zmod.slu Z.pow Z.add Z.mul Z.sub Z.div Z.rem Z.modulo Zmod.slice Zmod.firstn Zmod_lastn Z.shiftr Z.shiftl Zmod.and Zmod.or Zmod.xor Z.lor Z.land].
+        unfold ExpSz, AddrSz, CapBSz, Xlen in *.
+        change (32 - 9) with 23 in *.
+        change (32 + 1 - 9) with 24 in *.
+        change (32 + 2 - 9) with 25 in *.
+        change (PosDef.Pos.to_nat 23) with 23%nat in *.
+        change (PosDef.Pos.to_nat 32) with 32%nat in *.
+        change (Z.to_nat 23) with 23%nat in *.
+        unfold Zmod.to_Z.
+        assert (Hclz23: Zmod.unsigned (evalLetExpr (countLeadingZerosLoop 5 (mkBoolArray 23 (Var type (Bit 23) (Zmod_lastn 23 length))) 23 false Zmod.zero)) = 23) by lia.
+        rewrite cE_decode_id; [ | change (bits.of_Z 5 24) with (bits.of_Z ExpSz (32 + 1 - 9)); apply e_init_not_31; lia ].
+        rewrite Zmod.add_0_l.
+        change (bits.of_Z 5 24) with (bits.of_Z ExpSz (32 + 1 - 9)).
+        rewrite e_init_24_val by exact Hclz_le23.
+        rewrite Hclz23. change (23 - 23) with 0.
+        destruct (_ <? _); lia.
+Qed.
+Arguments bounds_E_le_ecap_ECorrected : clear implicits.
+
 Theorem BoundsMonotonic cap addr base length isRoundDown:
   let ecap : type ECap := evalLetExpr (DecodeCap cap addr) in
   let bounds : type BoundsRes := evalLetExpr (Bounds base length isRoundDown) in
@@ -2385,37 +3312,34 @@ Proof.
   }
 
   assert (H_E_nonneg : 0 <= Zmod.to_Z (evalExpr (get_E_from_cE (bounds@%"cE")))).
-  { eapply bounds_E_nonneg with (base:=base) (length:=length) (isRoundDown:=isRoundDown); reflexivity. }
+  { eapply bounds_E_nonneg with (bounds:=bounds) (base:=base) (length:=length) (isRoundDown:=isRoundDown); reflexivity. }
 
   assert (H_ecap_E_nonneg : 0 <= (Zmod.to_Z (evalExpr (get_ECorrected_from_E (evalExpr (get_E_from_cE (cap@%"cE"))))))).
-  { eapply ecap_E_nonneg with (cap:=cap) (addr:=addr); reflexivity. }
+  { eapply ecap_E_nonneg with (ecap:=ecap) (cap:=cap) (addr:=addr); reflexivity. }
 
   assert (HE : Zmod.to_Z (evalExpr (get_E_from_cE (bounds@%"cE"))) <= (Zmod.to_Z (evalExpr (get_ECorrected_from_E (evalExpr (get_E_from_cE (cap@%"cE"))))))).
-  { eapply bounds_E_le_ecap_ECorrected with (cap:=cap) (addr:=addr) (base:=base) (length:=length) (isRoundDown:=isRoundDown).
-    - reflexivity.
-    - reflexivity.
-    - split; assumption.
-  }
+  { eapply bounds_E_le_ecap_ECorrected with (ecap:=ecap) (bounds:=bounds) (cap:=cap) (addr:=addr) (base:=base) (length:=length) (isRoundDown:=isRoundDown); [ reflexivity | reflexivity | split; assumption ]. }
 
-  assert (H_base_math: Zmod.to_Z (bounds@%"base") = (Zmod.to_Z base / 2^(Zmod.to_Z (evalExpr (get_E_from_cE (bounds@%"cE"))))) * 2^(Zmod.to_Z (evalExpr (get_E_from_cE (bounds@%"cE"))))) by (eapply bounds_base_math with (base:=base) (length:=length) (isRoundDown:=isRoundDown); reflexivity).
+  assert (H_eb_le_ec: 0 <= Zmod.to_Z (evalExpr (get_E_from_cE (bounds@%"cE"))) <= Zmod.to_Z (evalExpr (get_ECorrected_from_E (evalExpr (get_E_from_cE (cap@%"cE")))))) by (split; assumption).
 
-  assert (H_top_math: Zmod.to_Z (bounds@%"top") <= ((Zmod.to_Z base + Zmod.to_Z length + 2^(Zmod.to_Z (evalExpr (get_E_from_cE (bounds@%"cE")))) - 1) / 2^(Zmod.to_Z (evalExpr (get_E_from_cE (bounds@%"cE"))))) * 2^(Zmod.to_Z (evalExpr (get_E_from_cE (bounds@%"cE"))))).
-  { eapply bounds_top_math with (base:=base) (length:=length) (isRoundDown:=isRoundDown); auto. }
+  assert (H_base_math: Zmod.to_Z (bounds@%"base") = (Zmod.to_Z base / 2^(Zmod.to_Z (evalExpr (get_E_from_cE (bounds@%"cE"))))) * 2^(Zmod.to_Z (evalExpr (get_E_from_cE (bounds@%"cE"))))) by (eapply bounds_base_math with (bounds:=bounds) (base:=base) (length:=length) (isRoundDown:=isRoundDown); reflexivity).
 
-  assert (H_ecap_base: Zmod.to_Z (ecap@%"base") mod 2^((Zmod.to_Z (evalExpr (get_ECorrected_from_E (evalExpr (get_E_from_cE (cap@%"cE"))))))) = 0) by (eapply ecap_base_multiple with (cap:=cap) (addr:=addr); reflexivity).
+  assert (H_top_math: Zmod.to_Z (bounds@%"top") <= ((Zmod.to_Z base + Zmod.to_Z length + 2^(Zmod.to_Z (evalExpr (get_E_from_cE (bounds@%"cE")))) - 1) / 2^(Zmod.to_Z (evalExpr (get_E_from_cE (bounds@%"cE"))))) * 2^(Zmod.to_Z (evalExpr (get_E_from_cE (bounds@%"cE"))))) by (eapply bounds_top_math with (bounds:=bounds) (base:=base) (length:=length) (isRoundDown:=isRoundDown); reflexivity).
 
-  assert (H_ecap_top: Zmod.to_Z (ecap@%"top") mod 2^((Zmod.to_Z (evalExpr (get_ECorrected_from_E (evalExpr (get_E_from_cE (cap@%"cE"))))))) = 0) by (eapply ecap_top_multiple with (cap:=cap) (addr:=addr); reflexivity).
+  assert (H_ecap_base: Zmod.to_Z (ecap@%"base") mod 2^((Zmod.to_Z (evalExpr (get_ECorrected_from_E (evalExpr (get_E_from_cE (cap@%"cE"))))))) = 0) by (eapply ecap_base_multiple with (ecap:=ecap) (cap:=cap) (addr:=addr); reflexivity).
+
+  assert (H_ecap_top: Zmod.to_Z (ecap@%"top") mod 2^((Zmod.to_Z (evalExpr (get_ECorrected_from_E (evalExpr (get_E_from_cE (cap@%"cE"))))))) = 0) by (eapply ecap_top_multiple with (ecap:=ecap) (cap:=cap) (addr:=addr); reflexivity).
 
   assert (H_ecap_base_mod_eb: Zmod.to_Z (ecap@%"base") mod 2^(Zmod.to_Z (evalExpr (get_E_from_cE (bounds@%"cE")))) = 0).
-  { eapply multiple_divides; try eassumption; lia. }
+  { apply multiple_divides with (e2:=Zmod.to_Z (evalExpr (get_ECorrected_from_E (evalExpr (get_E_from_cE (cap@%"cE")))))); [ exact H_eb_le_ec | exact H_ecap_base ]. }
 
   assert (H_ecap_top_mod_eb: Zmod.to_Z (ecap@%"top") mod 2^(Zmod.to_Z (evalExpr (get_E_from_cE (bounds@%"cE")))) = 0).
-  { eapply multiple_divides; try eassumption; lia. }
+  { apply multiple_divides with (e2:=Zmod.to_Z (evalExpr (get_ECorrected_from_E (evalExpr (get_E_from_cE (cap@%"cE")))))); [ exact H_eb_le_ec | exact H_ecap_top ]. }
 
   split.
   - rewrite H_base_math.
-    apply floor_geq; try eassumption; eauto.
+    apply floor_geq; [ exact H_E_nonneg | exact H_base_ge | exact H_ecap_base_mod_eb ].
   - eapply Z.le_trans.
     + apply H_top_math.
-    + apply ceil_leq; try eassumption; eauto.
+    + apply ceil_leq; [ exact H_E_nonneg | exact H_top_le | exact H_ecap_top_mod_eb ].
 Qed.
