@@ -2756,18 +2756,27 @@ Proof.
 Qed.
 Arguments clz_le_22_imp_E_le : clear implicits.
 
+Lemma bounds_E_nonneg_internal : forall (cap : type Cap) (addr : type Addr) (ecap : type ECap),
+  ecap = evalLetExpr (DecodeCap cap addr) ->
+  0 <= Zmod.to_Z (ecap@%"cE").
+Proof.
+  intros. unfold Zmod.to_Z.
+  pose proof (@unsigned_range_nonneg ExpSz (ecap@%"cE") ltac:(unfold ExpSz; lia)) as [H0 _]. exact H0.
+Qed.
+
 Lemma ecap_top_minus_base_le : forall (cap : type Cap) (addr : type Addr) (ecap : type ECap)
   (H_ecap: ecap = evalLetExpr (DecodeCap cap addr)),
   Zmod.to_Z (ecap@%"top") - Zmod.to_Z (ecap@%"base") <= 511 * 2^(Zmod.to_Z (ecap@%"cE")).
 Proof.
   intros cap addr ecap H_ecap.
+  pose proof (@bounds_E_nonneg_internal cap addr ecap H_ecap) as H_E_nonneg.
   unfold Zmod.to_Z.
   change (Zmod.Private_to_Z (ecap@%"cE")) with (Zmod.unsigned (ecap@%"cE")) in *.
   set (ECorrected := Zmod.unsigned (ecap@%"cE")).
   subst ECorrected ecap.
   unfold DecodeCap, get_base_top_from_ECorrected_T_B, evalLetExpr, get_ECorrected_from_E, get_E_from_cE.
   cbn -[Zmod.to_Z Zmod.unsigned Zmod.add Zmod.mul Zmod.sub Zmod.sru Zmod.slu Z.pow Z.add Z.mul Z.sub Z.div Z.rem Z.modulo Zmod.slice Zmod.firstn Zmod_lastn Z.shiftr Z.shiftl Zmod.and Zmod.or Zmod.xor Z.lor Z.land].
-  change Zmod.Private_to_Z with Zmod.unsigned.
+  change (Zmod.Private_to_Z ?x) with (Zmod.unsigned x).
   rewrite !Zmod.unsigned_slu.
   generalize (Zmod.unsigned_range (if negb (Zmod.unsigned (if Zmod.eqb (Fst (Snd (Snd (Snd cap)))) (bits.of_Z 5 (-1)) then bits.of_Z 5 0 else Fst (Snd (Snd (Snd cap)))) <? Zmod.unsigned (bits.of_Z 5 Emax)) then bits.of_Z 5 Emax else if Zmod.eqb (Fst (Snd (Snd (Snd cap)))) (bits.of_Z 5 (-1)) then bits.of_Z 5 0 else Fst (Snd (Snd (Snd cap))))).
   intros HH. unfold ExpSz in *. change (Z.pow_pos 2 5) with 32 in *.
